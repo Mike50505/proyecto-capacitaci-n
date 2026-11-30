@@ -1,5 +1,6 @@
-import sys,tempfile,threading,unittest,json,urllib.request,urllib.error,http.cookiejar
+import sys,sqlite3,tempfile,threading,unittest,json,urllib.request,urllib.error,http.cookiejar
 from pathlib import Path
+from contextlib import closing
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import server
 
@@ -324,5 +325,23 @@ class PortalTests(unittest.TestCase):
         self.assertIn('Turno',exported);self.assertIn('Primer turno (mañana)',exported);self.assertNotIn('Tarde Uno',exported)
         code,pdf=self.request('/admin/results/'+str(ids['Mañana Uno'])+'/pdf');self.assertEqual(code,200);self.assertTrue(pdf.startswith(b'%PDF'))
         self.assertEqual(self.request('/exams/'+eid)[0],200)
+
+    def test_admin_can_assign_or_change_shift_of_previous_attempts(self):
+        self.login();eid,_=self.new_exam('Turno editable')
+        a=self.start(eid,'Resultado anterior','T-OLD','first');self.request('/attempts/'+a['token']+'/submit','POST',{'answers':{'q1':'B','q2':'Texto'}})
+        with closing(sqlite3.connect(server.DB)) as c, c:
+            p=json.loads(c.execute('SELECT participant FROM attempts WHERE id=?',(a['id'],)).fetchone()[0]);p.pop('shift');c.execute('UPDATE attempts SET participant=? WHERE id=?',(json.dumps(p),a['id']))
+        base='?exam='+eid;url='/admin/results/'+str(a['id'])+'/shift'
+        self.assertEqual(self.request('/admin/dashboard'+base)[1]['by_shift'],{'first':0,'second':0,'none':1})
+        self.assertEqual(self.request(url,'POST',{'shift':'night'})[0],400)
+        self.assertEqual(self.request('/admin/results/999999/shift','POST',{'shift':'first'})[0],404)
+        code,body=self.request(url,'POST',{'shift':'second'});self.assertEqual(code,200);self.assertEqual(body['shift'],'second')
+        self.assertEqual(len(self.request('/admin/results'+base+'&shift=second')[1]),1)
+        self.request(url,'POST',{'shift':'first'})
+        self.assertEqual(self.request('/admin/dashboard'+base)[1]['by_shift'],{'first':1,'second':0,'none':0})
+        self.assertEqual(self.request('/admin/results/'+str(a['id']))[1]['participant']['shift'],'first')
+        with closing(sqlite3.connect(server.DB)) as c, c:
+            changes=[json.loads(d) for (d,) in c.execute("SELECT details FROM audit WHERE action='attempt_shift_changed' AND object_id=? ORDER BY id",(str(a['id']),))]
+        self.assertEqual([(d['from'],d['to']) for d in changes],[(None,'second'),('second','first')])
 
 if __name__=='__main__':unittest.main()

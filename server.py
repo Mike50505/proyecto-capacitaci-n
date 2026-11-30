@@ -469,6 +469,17 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('UPDATE attempts SET archived=? WHERE id=?',(archived,r['id']))
                     audit(c,uid,'attempt_archived' if archived else 'attempt_restored',r['id'],{'reason':reason,'payroll':r['payroll']})
                 return self.send_json({'ok':True,'archived':archived})
+            m=re.fullmatch(r'/api/admin/results/(\d+)/shift',path)
+            if m and method=='POST':
+                shift=self.body().get('shift')
+                if shift not in SHIFTS:raise ValueError('Elige el turno: primero (mañana) o segundo (tarde).')
+                r=c.execute("SELECT * FROM attempts WHERE id=? AND status<>'started'",(m[1],)).fetchone()
+                if not r:return self.send_json({'error':'Resultado no encontrado.'},404)
+                p=json.loads(r['participant']);before=p.get('shift')
+                if before!=shift:
+                    p['shift']=shift;c.execute('UPDATE attempts SET participant=? WHERE id=?',(dump(p),r['id']))
+                    audit(c,uid,'attempt_shift_changed',r['id'],{'from':before,'to':shift,'payroll':r['payroll']})
+                return self.send_json({'ok':True,'shift':shift})
             m=re.fullmatch(r'/api/admin/results/(\d+)',path)
             if m:
                 r=c.execute('SELECT * FROM attempts WHERE id=? AND status<>?',(m[1],'started')).fetchone()

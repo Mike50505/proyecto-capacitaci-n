@@ -15,6 +15,7 @@ ROOT=Path(__file__).resolve().parent
 PRIVATE=Path(os.environ.get('TRAINING_DATA_DIR',ROOT/'private'))
 DB=PRIVATE/'capacitacion.sqlite3'
 TYPES={'single','multiple','boolean','text','long_text','number','matching','table','image_mark','ordering'}
+SHIFTS={'first':'Primer turno (mañana)','second':'Segundo turno (tarde)'}
 LOGIN_FAILURES={}
 START_LIMITS={}
 
@@ -310,7 +311,9 @@ class Handler(BaseHTTPRequestHandler):
             p=data.get('participant',{});name=clean_text(p.get('name',''),150);kind=p.get('type');payroll=clean_text(p.get('payroll',''),50)
             if len(name)<3 or kind not in ['employee','applicant']:raise ValueError('Completa tu nombre y tipo de participante.')
             if kind=='employee' and not payroll:raise ValueError('Indica tu número de nómina.')
-            participant={'name':name,'type':kind,'payroll':payroll,'department':clean_text(p.get('department',''),150)}
+            shift=p.get('shift')
+            if shift not in SHIFTS:raise ValueError('Elige tu turno: primero (mañana) o segundo (tarde).')
+            participant={'name':name,'type':kind,'payroll':payroll,'department':clean_text(p.get('department',''),150),'shift':shift}
             token=secrets.token_urlsafe(32);cur=c.execute('INSERT INTO attempts(token_hash,exam_id,version,snapshot,participant,status,started_at,payroll) VALUES(?,?,?,?,?,?,?,?)',(digest(token),r['exam_id'],r['version'],r['content'],dump(participant),'started',now(),payroll));START_LIMITS[ip]=starts+[time.time()]
             return self.send_json({'token':token,'id':cur.lastrowid},201)
         m=re.fullmatch(r'/api/attempts/([A-Za-z0-9_-]{30,80})(?:/(submit))?',path)
@@ -409,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
                 folder=ROOT/'assets/uploads';folder.mkdir(exist_ok=True);name=secrets.token_hex(16)+ext;(folder/name).write_bytes(blob);return self.send_json({'url':'/assets/uploads/'+name})
             if path in ['/api/admin/results','/api/admin/dashboard','/api/admin/export'] and method=='GET':
                 archived=params.get('history',['active'])[0]=='archived'
+                shift=params.get('shift',['both'])[0] or 'both'
+                if shift!='both' and shift not in SHIFTS:raise ValueError('Turno no válido.')
                 rows=c.execute("SELECT * FROM attempts WHERE status<>'started' AND archived=? ORDER BY submitted_at DESC",(archived,)).fetchall();result=[]
                 counts={}
                 for row in rows:
@@ -420,6 +425,7 @@ class Handler(BaseHTTPRequestHandler):
                     if params.get('payroll') and row['payroll'].casefold()!=params['payroll'][0].strip().casefold():continue
                     if params.get('exam') and item['exam_id']!=params['exam'][0]:continue
                     if params.get('type') and item['participant']['type']!=params['type'][0]:continue
+                    if shift!='both' and item['participant'].get('shift')!=shift:continue
                     if params.get('from') and item['submitted_at'][:10]<params['from'][0]:continue
                     if params.get('to') and item['submitted_at'][:10]>params['to'][0]:continue
                     result.append(item)
@@ -446,13 +452,13 @@ class Handler(BaseHTTPRequestHandler):
                         if item['summary']['score'] is not None:person['scores'].append(item['summary']['score'])
                     by_payroll=[{**p,'exams':list(p['exams'].values()),'average':round(sum(p['scores'])/len(p['scores']),1) if p['scores'] else None} for p in people.values()]
                     by_payroll.sort(key=lambda p:(len(p['payroll']),p['payroll']))
-                    return self.send_json({'total':len(result),'pending':sum(r['status']=='pending_review' for r in result),'average':round(sum(r['summary']['score'] for r in graded)/len(graded),1) if graded else None,'pass_rate':round(100*passed/len(graded),1) if graded else None,'graded':len(graded),'employees':sum(r['participant']['type']=='employee' for r in result),'applicants':sum(r['participant']['type']=='applicant' for r in result),'by_payroll':by_payroll,'by_exam':[{'id':key,**value,'average':round(sum(value['scores'])/len(value['scores']),1) if value['scores'] else None} for key,value in by_exam.items()],'by_day':by_day,'recent':sorted(result,key=lambda r:r['submitted_at'],reverse=True)[:6]})
-                output=io.StringIO();writer=csv.writer(output);writer.writerow(['Folio','Examen','Versión','Nombre','Participante','Nómina','Departamento','Enviado','Estado','Calificación','Aprobado','Intentos del mismo examen','Eliminado del historial'])
+                    return self.send_json({'total':len(result),'pending':sum(r['status']=='pending_review' for r in result),'average':round(sum(r['summary']['score'] for r in graded)/len(graded),1) if graded else None,'pass_rate':round(100*passed/len(graded),1) if graded else None,'graded':len(graded),'employees':sum(r['participant']['type']=='employee' for r in result),'applicants':sum(r['participant']['type']=='applicant' for r in result),'shift':shift,'by_shift':{key:sum(r['participant'].get('shift')==key for r in result) for key in SHIFTS}|{'none':sum(r['participant'].get('shift') not in SHIFTS for r in result)},'by_payroll':by_payroll,'by_exam':[{'id':key,**value,'average':round(sum(value['scores'])/len(value['scores']),1) if value['scores'] else None} for key,value in by_exam.items()],'by_day':by_day,'recent':sorted(result,key=lambda r:r['submitted_at'],reverse=True)[:6]})
+                output=io.StringIO();writer=csv.writer(output);writer.writerow(['Folio','Examen','Versión','Nombre','Participante','Nómina','Departamento','Turno','Enviado','Estado','Calificación','Aprobado','Intentos del mismo examen','Eliminado del historial'])
                 def safe(v):
                     text=str(v if v is not None else '')
                     return "'"+text if text.lstrip().startswith(('=','+','-','@')) else text
-                for r in result:writer.writerow([safe(x) for x in [r['id'],r['exam_title'],r['version'],r['participant']['name'],r['participant']['type'],r['participant']['payroll'],r['participant']['department'],r['submitted_at'],r['status'],r['summary']['score'],'Sí' if r['summary']['passed'] else 'No' if r['summary']['passed'] is False else 'Pendiente',r['exam_attempts'],'Sí' if r['archived'] else 'No']])
-                data=('\ufeff'+output.getvalue()).encode('utf-8');self.send_response(200);self.send_header('Content-Type','text/csv; charset=utf-8');self.send_header('Content-Disposition','attachment; filename="resultados-capacitacion.csv"');self.send_header('Content-Length',str(len(data)));self.security_headers();self.end_headers();self.wfile.write(data);return
+                for r in result:writer.writerow([safe(x) for x in [r['id'],r['exam_title'],r['version'],r['participant']['name'],r['participant']['type'],r['participant']['payroll'],r['participant']['department'],SHIFTS.get(r['participant'].get('shift'),'Sin turno'),r['submitted_at'],r['status'],r['summary']['score'],'Sí' if r['summary']['passed'] else 'No' if r['summary']['passed'] is False else 'Pendiente',r['exam_attempts'],'Sí' if r['archived'] else 'No']])
+                data=('\ufeff'+output.getvalue()).encode('utf-8');self.send_response(200);self.send_header('Content-Type','text/csv; charset=utf-8');self.send_header('Content-Disposition',f'attachment; filename="resultados-capacitacion{"-"+shift if shift!="both" else ""}.csv"');self.send_header('Content-Length',str(len(data)));self.security_headers();self.end_headers();self.wfile.write(data);return
             m=re.fullmatch(r'/api/admin/results/(\d+)/history',path)
             if m and method=='POST':
                 body=self.body();reason=clean_text(body.get('reason',''),2000);archived=body.get('archived')

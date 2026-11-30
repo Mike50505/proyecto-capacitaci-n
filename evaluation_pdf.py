@@ -145,6 +145,7 @@ def evaluation_pdf(exam, root, result=None):
             ['Participante', 'Identificación'],
             [participant['name'], ('Nómina: ' if participant['type'] == 'employee' else 'Referencia: ') + (participant.get('payroll') or 'Sin registrar')],
             [participant.get('department') or 'Sin departamento', 'Empleado' if participant['type'] == 'employee' else 'Postulante'],
+            ['Turno', {'first': 'Primer turno (mañana)', 'second': 'Segundo turno (tarde)'}.get(participant.get('shift'), 'Sin turno registrado')],
         ]), Spacer(1, 10), p(f"Folio MESA-{result['id']:05d} · Versión {result['version']} · Enviado: {result.get('submitted_at') or 'Sin fecha'}", 'MutedCopy'),
             p(f"Estado: {state} · Calificación: {report['score'] if report['score'] is not None else 'Pendiente'}{'%' if report['score'] is not None else ''} · Puntos: {report['earned']} / {report['maximum']}"),
             p(f"Preguntas pendientes: {report['pending']} · Mínimo aprobatorio: {exam.get('pass_score', 80)}%", 'MutedCopy')])

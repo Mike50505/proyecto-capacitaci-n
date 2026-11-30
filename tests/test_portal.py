@@ -29,8 +29,8 @@ class PortalTests(unittest.TestCase):
     def new_exam(self,title='Test',questions=None):
         e={'title':title,'category':'Prueba','description':'Prueba temporal','instructions':'Responde','pass_score':80,'questions':questions or [{'id':'q1','prompt':'Elige una','type':'single','points':2,'required':True,'options':['A','B'],'correct':'B'},{'id':'q2','prompt':'Explica','type':'long_text','points':3,'required':True,'correct':None}]}
         code,data=self.request('/admin/exams','POST',e);self.assertEqual(code,201,data);eid=data['id'];self.assertEqual(self.request('/admin/exams/'+eid+'/publish','POST',{})[0],200);return eid,e
-    def start(self,eid,name='Participante sintético',payroll='TEST-001'):
-        code,data=self.request('/attempts','POST',{'exam_id':eid,'participant':{'name':name,'type':'employee','payroll':payroll,'department':'Pruebas'}});self.assertEqual(code,201,data);return data
+    def start(self,eid,name='Participante sintético',payroll='TEST-001',shift='first'):
+        code,data=self.request('/attempts','POST',{'exam_id':eid,'participant':{'name':name,'type':'employee','payroll':payroll,'department':'Pruebas','shift':shift}});self.assertEqual(code,201,data);return data
     def test_results_sort_and_export(self):
         self.login();eid,_=self.new_exam('Sort regression')
         ids=[]
@@ -302,5 +302,27 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(self.request('/attempts/'+submitted[0]['token'])[0],200)
         exported=self.request('/admin/export'+query)[1];self.assertIn('00072',exported);self.assertIn('Intentos del mismo examen',exported)
         with server.connect() as c:self.assertEqual(c.execute('SELECT count(*) FROM audit WHERE object_id=? AND action IN (?,?)',(str(submitted[0]['id']),'attempt_archived','attempt_restored')).fetchone()[0],2)
+    def test_shift_required_and_filters_dashboard_results_history_export(self):
+        self.login();eid,_=self.new_exam('Turnos')
+        participant={'name':'Sin turno','type':'employee','payroll':'T-000','department':'Pruebas'}
+        self.assertEqual(self.request('/attempts','POST',{'exam_id':eid,'participant':participant})[0],400)
+        self.assertEqual(self.request('/attempts','POST',{'exam_id':eid,'participant':{**participant,'shift':'night'}})[0],400)
+        ids={}
+        for name,shift in [('Mañana Uno','first'),('Mañana Dos','first'),('Tarde Uno','second')]:
+            a=self.start(eid,name,'T-'+name[-3:],shift);self.request('/attempts/'+a['token']+'/submit','POST',{'answers':{'q1':'B','q2':'Texto'}});ids[name]=a['id']
+        base='?exam='+eid
+        self.assertEqual(len(self.request('/admin/results'+base)[1]),3)
+        self.assertEqual(len(self.request('/admin/results'+base+'&shift=both')[1]),3)
+        first=self.request('/admin/results'+base+'&shift=first')[1];self.assertEqual({r['participant']['shift'] for r in first},{'first'});self.assertEqual(len(first),2)
+        stats=self.request('/admin/dashboard'+base+'&shift=second')[1];self.assertEqual(stats['total'],1);self.assertEqual(stats['by_shift'],{'first':0,'second':1,'none':0})
+        self.assertEqual(self.request('/admin/dashboard'+base)[1]['by_shift'],{'first':2,'second':1,'none':0})
+        self.assertEqual(self.request('/admin/results'+base+'&shift=night')[0],400)
+        self.request('/admin/results/'+str(ids['Tarde Uno'])+'/history','POST',{'archived':True,'reason':'Prueba de turno'})
+        self.assertEqual(len(self.request('/admin/results'+base+'&history=archived&shift=second')[1]),1)
+        self.assertEqual(len(self.request('/admin/results'+base+'&history=archived&shift=first')[1]),0)
+        exported=self.request('/admin/export'+base+'&shift=first')[1]
+        self.assertIn('Turno',exported);self.assertIn('Primer turno (mañana)',exported);self.assertNotIn('Tarde Uno',exported)
+        code,pdf=self.request('/admin/results/'+str(ids['Mañana Uno'])+'/pdf');self.assertEqual(code,200);self.assertTrue(pdf.startswith(b'%PDF'))
+        self.assertEqual(self.request('/exams/'+eid)[0],200)
 
 if __name__=='__main__':unittest.main()
